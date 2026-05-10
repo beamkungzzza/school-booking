@@ -33,7 +33,7 @@
         import { createRoot } from 'react-dom/client';
         import { initializeApp } from 'firebase/app';
         import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
-        import { getFirestore, doc, setDoc, onSnapshot, getDoc } from 'firebase/firestore';
+        import { getFirestore, doc, setDoc, onSnapshot, updateDoc } from 'firebase/firestore';
 
         // ==========================================
         // --- ฐานข้อมูล Firebase ของคุณ ---
@@ -72,12 +72,11 @@
           const [loginInput, setLoginInput] = useState('');
           const [loginError, setLoginError] = useState('');
           
-          // --- รายชื่อนักเรียน (ดึงจาก Cloud หรือใช้ค่าเริ่มต้น) ---
-          const [allowedStudents, setAllowedStudents] = useState([
-            { id: '001', name: 'ด.ช. รักเรียน เพียรวิชา' },
-            { id: '002', name: 'ด.ญ. สมใจ ใฝ่รู้' }
-          ]);
-          const [bulkInput, setBulkInput] = useState(''); // สำหรับช่องใส่รายชื่อแบบเยอะๆ
+          // --- ระบบจัดการนักเรียน ---
+          const [allowedStudents, setAllowedStudents] = useState([]);
+          const [bulkInput, setBulkInput] = useState('');
+          const [singleId, setSingleId] = useState('');
+          const [singleName, setSingleName] = useState('');
           
           const TEACHER_PASSCODE = 'ADMIN99';
 
@@ -85,9 +84,9 @@
           const [genGroupSize, setGenGroupSize] = useState(2);
           const [genGroupsPerRow, setGenGroupsPerRow] = useState(3);
           const [layoutMatrix, setLayoutMatrix] = useState([['D','D','S','D','D']]);
-          const [draggedCell, setDraggedCell] = useState(null);
           const [bookingData, setBookingData] = useState({});
 
+          // ยืนยันตัวตน Anonymous
           useEffect(() => {
             if (!auth) { setIsCloudReady(true); return; }
             const initAuth = async () => {
@@ -98,6 +97,7 @@
             return () => unsubscribe();
           }, []);
 
+          // ดึงข้อมูล Real-time
           useEffect(() => {
             if (!user || !db) return;
             const docRef = doc(db, 'classrooms', appRoomId);
@@ -106,50 +106,62 @@
                 const data = docSnap.data();
                 if (data.layout) setLayoutMatrix(JSON.parse(data.layout));
                 if (data.bookings) setBookingData(data.bookings);
-                if (data.students) setAllowedStudents(data.students); // ดึงรายชื่อจาก Cloud
+                if (data.students) setAllowedStudents(data.students);
                 setIsCloudReady(true);
               } else {
-                saveAllToCloud(layoutMatrix, bookingData, allowedStudents);
+                saveToCloud(layoutMatrix, bookingData, allowedStudents);
                 setIsCloudReady(true);
               }
             });
             return () => unsubscribe();
           }, [user]);
 
-          const saveAllToCloud = async (newLayout, newBookings, newStudents) => {
+          const saveToCloud = async (layout, bookings, students) => {
             if (!user || !db) return;
             try {
-              const docRef = doc(db, 'classrooms', appRoomId);
-              await setDoc(docRef, {
-                layout: JSON.stringify(newLayout),
-                bookings: newBookings,
-                students: newStudents, // บันทึกรายชื่อด้วย
+              await setDoc(doc(db, 'classrooms', appRoomId), {
+                layout: JSON.stringify(layout),
+                bookings,
+                students,
                 updatedAt: new Date()
               }, { merge: true });
             } catch (err) { console.error("Save Error:", err); }
           };
 
-          // ฟังก์ชันจัดการรายชื่อแบบกลุ่ม
-          const handleImportStudents = () => {
+          // --- ฟังก์ชันจัดการนักเรียน ---
+          const addSingleStudent = () => {
+            if (!singleId || !singleName) return;
+            const updated = [...allowedStudents, { id: singleId.trim(), name: singleName.trim() }];
+            setAllowedStudents(updated);
+            saveToCloud(layoutMatrix, bookingData, updated);
+            setSingleId(''); setSingleName('');
+          };
+
+          const deleteStudent = (id) => {
+            const updated = allowedStudents.filter(s => s.id !== id);
+            setAllowedStudents(updated);
+            saveToCloud(layoutMatrix, bookingData, updated);
+          };
+
+          const handleBulkImport = () => {
             if (!bulkInput.trim()) return;
             const lines = bulkInput.split('\n');
-            const newStudents = lines.map(line => {
+            const newOnes = lines.map(line => {
               const parts = line.split(',').map(p => p.trim());
-              if (parts.length >= 2) {
-                return { id: parts[0], name: parts[1] };
-              }
-              return null;
+              return parts.length >= 2 ? { id: parts[0], name: parts[1] } : null;
             }).filter(s => s !== null);
 
-            if (newStudents.length > 0) {
-              setAllowedStudents(newStudents);
-              saveAllToCloud(layoutMatrix, bookingData, newStudents);
+            if (newOnes.length > 0) {
+              const combined = [...allowedStudents, ...newOnes];
+              // ลบตัวที่ ID ซ้ำออก
+              const unique = combined.filter((v, i, a) => a.findIndex(t => t.id === v.id) === i);
+              setAllowedStudents(unique);
+              saveToCloud(layoutMatrix, bookingData, unique);
               setBulkInput('');
-              // แสดงข้อความสำเร็จแบบง่ายๆ (ในคอนโซล)
-              console.log("นำเข้าสำเร็จ!", newStudents.length, "คน");
             }
           };
 
+          // --- นำทาง ---
           const navigateTo = (scene) => {
             if (isTransitioning) return;
             setIsTransitioning(true);
@@ -167,136 +179,78 @@
                 setIsAdminMode(false);
                 navigateTo('classroom');
               } else {
-                setLoginError('❌ ไม่พบรหัสนี้ในฐานข้อมูลนักเรียน');
+                setLoginError('❌ ไม่พบเลขที่นี้ในฐานข้อมูลนักเรียน (โปรดแจ้งคุณครู)');
               }
             } else {
               if (loginInput === TEACHER_PASSCODE) {
-                setStudentInfo({ name: 'คุณครู (ผู้จัดการ)', studentId: 'ADMIN' });
+                setStudentInfo({ name: 'คุณครู (Admin)', studentId: 'ADMIN' });
                 setIsAdminMode(true);
                 navigateTo('classroom');
               } else {
-                setLoginError('❌ รหัสผ่านไม่ถูกต้อง');
+                setLoginError('❌ รหัสผ่านสถาปนิกไม่ถูกต้อง');
               }
             }
           };
 
+          // --- จัดผังโต๊ะ ---
           const autoGenerateLayout = () => {
-            let remaining = genTotal;
-            let newMatrix = [];
-            while (remaining > 0) {
+            let rem = genTotal, matrix = [];
+            while (rem > 0) {
               let row = [];
               for (let g = 0; g < genGroupsPerRow; g++) {
-                if (remaining <= 0) break;
-                let desksToAdd = Math.min(genGroupSize, remaining);
-                for (let d = 0; d < desksToAdd; d++) row.push('D');
-                remaining -= desksToAdd;
-                if (g < genGroupsPerRow - 1 && remaining > 0) row.push('S');
+                if (rem <= 0) break;
+                let num = Math.min(genGroupSize, rem);
+                for (let d = 0; d < num; d++) row.push('D');
+                rem -= num;
+                if (g < genGroupsPerRow - 1 && rem > 0) row.push('S');
               }
-              newMatrix.push(row);
+              matrix.push(row);
             }
-            setLayoutMatrix(newMatrix);
+            setLayoutMatrix(matrix);
             setBookingData({});
-            saveAllToCloud(newMatrix, {}, allowedStudents);
+            saveToCloud(matrix, {}, allowedStudents);
           };
 
           const toggleCell = (r, c) => {
             if (!isAdminMode) return;
-            const newMatrix = layoutMatrix.map(row => [...row]);
-            if (newMatrix[r] && newMatrix[r][c]) {
-              newMatrix[r][c] = newMatrix[r][c] === 'S' ? 'D' : 'S';
-            }
-            setLayoutMatrix(newMatrix);
-            saveAllToCloud(newMatrix, bookingData, allowedStudents);
-          };
-
-          const addCellToRow = (r, type) => {
-            const newMatrix = layoutMatrix.map(row => [...row]);
-            if (newMatrix[r]) newMatrix[r].push(type);
-            setLayoutMatrix(newMatrix);
-            saveAllToCloud(newMatrix, bookingData, allowedStudents);
-          };
-
-          const removeCellFromRow = (r) => {
-            const colIdxToRemove = layoutMatrix[r].length - 1;
-            if (colIdxToRemove < 0) return;
-            const newMatrix = layoutMatrix.map(row => [...row]);
-            if (newMatrix[r] && newMatrix[r].length > 1) newMatrix[r].pop();
-            const newBookings = { ...bookingData };
-            delete newBookings[`${r}-${colIdxToRemove}`];
-            setLayoutMatrix(newMatrix);
-            setBookingData(newBookings);
-            saveAllToCloud(newMatrix, newBookings, allowedStudents);
+            const m = layoutMatrix.map(row => [...row]);
+            m[r][c] = m[r][c] === 'S' ? 'D' : 'S';
+            setLayoutMatrix(m);
+            saveToCloud(m, bookingData, allowedStudents);
           };
 
           const addRow = () => {
-            const newMatrix = [...layoutMatrix, ['D', 'D', 'D', 'D']];
-            setLayoutMatrix(newMatrix);
-            saveAllToCloud(newMatrix, bookingData, allowedStudents);
-          };
-
-          const removeRow = (r) => {
-            const newMatrix = layoutMatrix.filter((_, index) => index !== r);
-            const newBookings = {};
-            Object.keys(bookingData).forEach(key => {
-              const [rowIdx, colIdx] = key.split('-').map(Number);
-              if (rowIdx < r) newBookings[key] = bookingData[key];
-              else if (rowIdx > r) newBookings[`${rowIdx - 1}-${colIdx}`] = bookingData[key];
-            });
-            setLayoutMatrix(newMatrix);
-            setBookingData(newBookings);
-            saveAllToCloud(newMatrix, newBookings, allowedStudents);
-          };
-
-          const handleDragStart = (e, r, c) => {
-            if (!isAdminMode) return;
-            setDraggedCell({ r, c });
-          };
-
-          const handleDrop = (e, targetR, targetC) => {
-            e.preventDefault();
-            if (!isAdminMode || !draggedCell) return;
-            const { r: srcR, c: srcC } = draggedCell;
-            if (srcR === targetR && srcC === targetC) return;
-            const newMatrix = layoutMatrix.map(row => [...row]);
-            const temp = newMatrix[srcR][srcC];
-            newMatrix[srcR][srcC] = newMatrix[targetR][targetC];
-            newMatrix[targetR][targetC] = temp;
-            const newBookings = { ...bookingData };
-            const srcK = `${srcR}-${srcC}`, tarK = `${targetR}-${targetC}`;
-            const sData = newBookings[srcK], tData = newBookings[tarK];
-            if (sData) newBookings[tarK] = sData; else delete newBookings[tarK];
-            if (tData) newBookings[srcK] = tData; else delete newBookings[srcK];
-            setLayoutMatrix(newMatrix);
-            setBookingData(newBookings);
-            saveAllToCloud(newMatrix, newBookings, allowedStudents);
-          };
-
-          const confirmBooking = () => {
-            if (!selectedSeat) return;
-            const newBookings = { ...bookingData };
-            const existingKey = Object.keys(newBookings).find(k => newBookings[k].studentId === studentInfo.studentId);
-            if (existingKey) delete newBookings[existingKey];
-            newBookings[selectedSeat] = { studentId: studentInfo.studentId, name: studentInfo.name };
-            const [r, c] = selectedSeat.split('-').map(Number);
-            const newMatrix = layoutMatrix.map(row => [...row]);
-            if (newMatrix[r] && newMatrix[r][c]) newMatrix[r][c] = 'M';
-            setLayoutMatrix(newMatrix);
-            setBookingData(newBookings);
-            saveAllToCloud(newMatrix, newBookings, allowedStudents);
-            navigateTo('ticket');
+            const m = [...layoutMatrix, ['D', 'D', 'D', 'D']];
+            setLayoutMatrix(m);
+            saveToCloud(m, bookingData, allowedStudents);
           };
 
           const getSeatDisplayId = (r, c) => {
             if (!layoutMatrix[r]) return '';
-            const rowLabels = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+            const labels = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
             let num = 1;
             for(let i=0; i <= c; i++) {
               if(layoutMatrix[r][i] !== 'S') {
-                if (i === c) return `${rowLabels[r] || ''}${num}`;
+                if (i === c) return `${labels[r] || ''}${num}`;
                 num++;
               }
             }
             return '';
+          };
+
+          const confirmBooking = () => {
+            if (!selectedSeat) return;
+            const newB = { ...bookingData };
+            const oldKey = Object.keys(newB).find(k => newB[k].studentId === studentInfo.studentId);
+            if (oldKey) delete newB[oldKey];
+            newB[selectedSeat] = { studentId: studentInfo.studentId, name: studentInfo.name };
+            const [r, c] = selectedSeat.split('-').map(Number);
+            const m = layoutMatrix.map(row => [...row]);
+            if (m[r] && m[r][c]) m[r][c] = 'M';
+            setBookingData(newB);
+            setLayoutMatrix(m);
+            saveToCloud(m, newB, allowedStudents);
+            navigateTo('ticket');
           };
 
           return (
@@ -309,7 +263,6 @@
                 .scene { width: 100vw; height: 100vh; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative; }
                 .mech-btn { border: 2px solid #2c3e50; box-shadow: 0 4px 0 #2c3e50; transition: all 0.1s; }
                 .mech-btn:active { transform: translateY(4px); box-shadow: 0 0 0 #2c3e50; }
-                .hide-scroll::-webkit-scrollbar { display: none; }
                 .custom-scrollbar::-webkit-scrollbar { height: 8px; }
                 .custom-scrollbar::-webkit-scrollbar-track { background: #eaf0ef; }
                 .custom-scrollbar::-webkit-scrollbar-thumb { background: #c05a50; border: 1px solid #2c3e50; }
@@ -321,17 +274,17 @@
                 <div className="scene bg-[#e8b4b8] px-4">
                   <div className="w-full max-w-sm bg-[#f9f6f0] border-4 border-[#2c3e50] p-8 text-center shadow-xl relative">
                     <div className="absolute top-0 left-1/2 -translate-x-1/2 w-12 h-2 bg-[#c05a50]"></div>
-                    <h1 className="font-header text-3xl font-black mb-1">ระบบจองโต๊ะ</h1>
-                    <p className="font-header text-xs mb-8 border-b-2 border-[#2c3e50] pb-4">สมุดลงนามเพื่อเข้าห้องเรียน</p>
+                    <h1 className="font-header text-3xl font-black mb-1 leading-tight">ระบบจองโต๊ะ</h1>
+                    <p className="font-header text-xs mb-8 border-b-2 border-[#2c3e50] pb-4">สมุดลงนามเพื่อเข้าสู่ลานตั๋ว</p>
 
                     <form onSubmit={handleRegistrySubmit} className="space-y-6 text-left">
                       <div className="border-b-2 border-dashed border-[#2c3e50] pb-2">
-                        <label className="font-header text-xs font-bold text-[#c05a50] block">{loginMode === 'student' ? 'รหัสนักเรียน (ID)' : 'รหัสสถาปนิก (Passcode)'}</label>
-                        <input type={loginMode === 'student' ? "text" : "password"} required value={loginInput} onChange={(e) => setLoginInput(e.target.value)} className="w-full bg-transparent font-header text-xl focus:outline-none" placeholder={loginMode === 'student' ? "เช่น 001" : "••••••"} />
+                        <label className="font-header text-xs font-bold text-[#c05a50] block">{loginMode === 'student' ? 'เลขที่ หรือ รหัสประจำตัว' : 'รหัสผ่านสถาปนิก (Admin Pass)'}</label>
+                        <input type={loginMode === 'student' ? "text" : "password"} required value={loginInput} onChange={(e) => setLoginInput(e.target.value)} className="w-full bg-transparent font-header text-xl focus:outline-none" placeholder={loginMode === 'student' ? "ระบุ ID ของท่าน" : "••••••"} />
                       </div>
                       {loginError && <p className="text-xs font-bold text-[#c05a50]">{loginError}</p>}
                       <button disabled={!isCloudReady} type="submit" className="mech-btn w-full mt-6 bg-[#2c3e50] text-[#f9f6f0] py-3 font-header font-bold uppercase tracking-wider">
-                        {loginMode === 'student' ? 'เข้าสู่ระบบ' : 'เปิดโหมดสถาปนิก'}
+                        {loginMode === 'student' ? 'ตรวจสอบสิทธิ์' : 'เปิดโหมดสถาปนิก'}
                       </button>
                     </form>
 
@@ -344,18 +297,20 @@
                 </div>
 
                 {/* --- SCENE 2: CLASSROOM --- */}
-                <div className="scene bg-[#a3c6c4] px-2 md:px-4 py-8 overflow-y-auto justify-start hide-scroll">
+                <div className="scene bg-[#a3c6c4] px-2 md:px-4 py-8 overflow-y-auto justify-start">
                   <div className="w-full max-w-5xl flex flex-col items-center mt-6 pb-40">
+                    
                     <div className="flex flex-col md:flex-row justify-between w-full mb-8 px-4 items-center gap-4">
                       <div className="bg-[#f9f6f0] border-2 border-[#2c3e50] p-3 shadow-md">
                         <h2 className="font-header text-2xl font-black">แผนผังห้องเรียน</h2>
-                        <p className="font-header text-[10px] uppercase text-[#c05a50]">Cloud Sync Active</p>
+                        <p className="font-header text-[10px] uppercase text-[#c05a50]">{isAdminMode ? '🛠 Architect Mode' : 'Cloud Sync Active'}</p>
                       </div>
                       <button onClick={() => { navigateTo('registry'); setIsAdminMode(false); }} className="mech-btn px-4 py-2 font-header text-xs font-bold bg-[#f9f6f0]">ออกจากระบบ</button>
                     </div>
 
+                    {/* หน้ากระดาน */}
                     <div className="w-3/4 max-w-md h-10 bg-[#2c3e50] border-4 border-[#e0c097] flex items-center justify-center mb-10 relative">
-                       <span className="font-header text-xs text-[#f9f6f0]">หน้ากระดาน</span>
+                       <span className="font-header text-xs text-[#f9f6f0] tracking-widest uppercase">Front of Classroom</span>
                     </div>
 
                     {/* แผนผังโต๊ะ */}
@@ -363,65 +318,84 @@
                       <div className="w-max mx-auto flex flex-col items-center gap-6">
                         {layoutMatrix.map((row, r) => (
                           <div key={r} className="relative flex flex-col items-center w-max min-w-full">
-                            <div className="font-body text-xs font-bold mb-2 bg-[#f9f6f0]/80 px-4 py-1 border border-[#2c3e50] rounded-full">ROW {'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[r]}</div>
-                            {isAdminMode && (
-                              <div className="flex gap-1 mb-2 bg-white/50 p-1 border border-[#2c3e50] rounded">
-                                <button onClick={() => addCellToRow(r, 'D')} className="text-[9px] px-2 bg-green-200">+ โต๊ะ</button>
-                                <button onClick={() => addCellToRow(r, 'S')} className="text-[9px] px-2 bg-gray-200">+ ว่าง</button>
-                                <button onClick={() => removeCellFromRow(r)} className="text-[9px] px-2 bg-red-200">- ลบ</button>
-                                <button onClick={() => removeRow(r)} className="text-[9px] px-2 bg-red-500 text-white">X แถว</button>
-                              </div>
-                            )}
+                            <div className="font-body text-[10px] font-bold mb-1 opacity-50 uppercase tracking-tighter">Row {'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[r]}</div>
                             <div className="flex justify-center gap-3">
                               {row.map((cell, c) => {
                                 const id = `${r}-${c}`, b = bookingData[id], isMe = b && b.studentId === studentInfo.studentId;
                                 const isSelected = selectedSeat === id;
                                 return (
-                                  <div key={c} draggable={isAdminMode} onDragStart={(e)=>handleDragStart(e,r,c)} onDragOver={(e)=>e.preventDefault()} onDrop={(e)=>handleDrop(e,r,c)} onClick={()=>!isAdminMode && cell!=='S' && (!b || isMe) && setSelectedSeat(isSelected?null:id)} className={`relative flex-shrink-0 w-16 h-16 flex flex-col items-center justify-center border-2 transition-all ${cell==='S'?(isAdminMode?'bg-[#f9f6f0] border-dashed opacity-50':'opacity-0 pointer-events-none'):isSelected?'bg-yellow-400 border-black scale-110 z-10':isMe?'bg-[#e8b4b8] border-[#2c3e50]':b?'bg-[#1a252f] border-black opacity-80':'bg-[#e0c097] border-[#2c3e50] cursor-pointer hover:-translate-y-1'}`}>
-                                    {cell!=='S' && <><span className="font-header font-bold text-lg">{getSeatDisplayId(r,c)}</span><div className="absolute -bottom-1.5 w-2/3 h-2 bg-[#c05a50] border border-black"></div>{b && !isAdminMode && <div className="absolute -bottom-7 w-full text-[9px] bg-black text-white truncate px-1 text-center">{b.name}</div>}</>}
-                                    {cell==='S' && isAdminMode && <span className="text-[10px] text-gray-400">+</span>}
+                                  <div key={c} onClick={()=>!isAdminMode && cell!=='S' && (!b || isMe) && setSelectedSeat(isSelected?null:id)} onDoubleClick={()=>isAdminMode && toggleCell(r,c)} className={`relative flex-shrink-0 w-16 h-16 flex flex-col items-center justify-center border-2 transition-all ${cell==='S'?(isAdminMode?'bg-[#f9f6f0] border-dashed opacity-50':'opacity-0 pointer-events-none'):isSelected?'bg-yellow-400 border-black scale-110 z-10':isMe?'bg-[#e8b4b8] border-[#2c3e50] shadow-[0_4px_0_#2c3e50]':b?'bg-[#1a252f] border-black opacity-80':'bg-[#e0c097] border-[#2c3e50] cursor-pointer hover:-translate-y-1'}`}>
+                                    {cell!=='S' && <><span className="font-header font-bold text-lg">{getSeatDisplayId(r,c)}</span><div className="absolute -bottom-1.5 w-2/3 h-2 bg-[#c05a50] border border-black"></div>{b && !isAdminMode && <div className="absolute -bottom-7 w-full text-[9px] bg-black text-[#f9f6f0] px-1 text-center font-header truncate leading-tight py-0.5 rounded-sm">{b.name}</div>}</>}
                                   </div>
                                 );
                               })}
                             </div>
                           </div>
                         ))}
-                        {isAdminMode && <button onClick={addRow} className="mech-btn mt-4 bg-[#2c3e50] text-white px-6 py-2 text-xs">+ เพิ่มแถวใหม่</button>}
                       </div>
                     </div>
 
-                    {/* --- โหมดสถาปนิก: ส่วนจัดการรายชื่อนักเรียน --- */}
+                    {/* --- โหมดสถาปนิก: ส่วนจัดการข้อมูล --- */}
                     {isAdminMode && (
-                      <div className="w-full max-w-2xl bg-[#f9f6f0] border-2 border-[#c05a50] p-6 mt-12 flex flex-col gap-4 shadow-xl">
-                        <h3 className="font-header font-black text-[#c05a50] border-b border-dashed border-[#c05a50] pb-2">🛠 ระบบจัดการรายชื่อนักเรียนทั้งห้อง</h3>
+                      <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-6 mt-12 px-4">
                         
-                        <div className="flex flex-col gap-2">
-                          <label className="font-header text-xs font-bold">นำเข้ารายชื่อแบบกลุ่ม (ระบุ ID และ ชื่อ แยกด้วยเครื่องหมายลูกน้ำ ,)</label>
-                          <textarea 
-                            value={bulkInput}
-                            onChange={(e) => setBulkInput(e.target.value)}
-                            placeholder="ตัวอย่าง:&#10;001, ด.ช. รักเรียน&#10;002, ด.ญ. สมใจ&#10;003, นาย มานะ"
-                            rows="6"
-                            className="w-full border-2 border-[#2c3e50] p-3 font-body text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#c05a50]"
-                          ></textarea>
-                          <p className="text-[10px] text-gray-500 italic">* ก๊อปปี้จาก Excel มาวางได้เลย (คอลัมน์ A รหัส, คอลัมน์ B ชื่อ)</p>
-                        </div>
-
-                        <button 
-                          onClick={handleImportStudents}
-                          className="mech-btn bg-[#c05a50] text-white font-header py-3 text-sm hover:bg-[#a3c6c4] hover:text-black transition-colors"
-                        >
-                          บันทึกรายชื่อนักเรียนทั้งหมดลงฐานข้อมูล
-                        </button>
-
-                        <div className="mt-4">
-                          <p className="font-header text-xs font-bold mb-2">จำนวนนักเรียนปัจจุบัน: {allowedStudents.length} คน</p>
-                          <div className="max-h-32 overflow-y-auto border border-gray-300 p-2 bg-white rounded text-[10px] font-body">
-                            {allowedStudents.map((s, idx) => (
-                              <div key={idx} className="border-b border-gray-100 py-1">{s.id} - {s.name}</div>
-                            ))}
+                        {/* 1. จัดผังโต๊ะ */}
+                        <div className="bg-[#f9f6f0] border-2 border-[#2c3e50] p-6 shadow-xl">
+                          <h3 className="font-header font-black text-[#c05a50] border-b-2 border-dashed border-[#c05a50] pb-2 mb-4 uppercase">1. จัดผังโต๊ะเรียน</h3>
+                          <div className="space-y-4">
+                            <div className="flex justify-between items-center text-xs font-header font-bold">
+                              <span>จำนวนโต๊ะทั้งหมด:</span>
+                              <input type="number" value={genTotal} onChange={(e)=>setGenTotal(e.target.value)} className="w-16 border-2 border-[#2c3e50] text-center" />
+                            </div>
+                            <div className="flex justify-between items-center text-xs font-header font-bold">
+                              <span>จัดกลุ่มละ (ตัว):</span>
+                              <input type="number" value={genGroupSize} onChange={(e)=>setGenGroupSize(e.target.value)} className="w-16 border-2 border-[#2c3e50] text-center" />
+                            </div>
+                            <div className="flex justify-between items-center text-xs font-header font-bold">
+                              <span>กี่กลุ่มต่อแถว:</span>
+                              <input type="number" value={genGroupsPerRow} onChange={(e)=>setGenGroupsPerRow(e.target.value)} className="w-16 border-2 border-[#2c3e50] text-center" />
+                            </div>
+                            <button onClick={autoGenerateLayout} className="w-full bg-[#c05a50] text-[#f9f6f0] py-2 font-header font-bold text-xs">ล้างผังและสร้างใหม่</button>
+                            <button onClick={addRow} className="w-full border-2 border-[#2c3e50] py-1 font-header font-bold text-[10px]">+ เพิ่มแถวใหม่ (ล่างสุด)</button>
+                            <p className="text-[9px] text-gray-500">* เคล็ดลับ: ดับเบิลคลิกที่โต๊ะด้านบนเพื่อสลับเป็นทางเดิน</p>
                           </div>
                         </div>
+
+                        {/* 2. จัดการนักเรียน */}
+                        <div className="bg-[#f9f6f0] border-2 border-[#2c3e50] p-6 shadow-xl">
+                          <h3 className="font-header font-black text-[#c05a50] border-b-2 border-dashed border-[#c05a50] pb-2 mb-4 uppercase">2. รายชื่อนักเรียน ({allowedStudents.length})</h3>
+                          
+                          {/* เพิ่มรายคน */}
+                          <div className="flex gap-2 mb-4">
+                            <input type="text" placeholder="ID" value={singleId} onChange={(e)=>setSingleId(e.target.value)} className="w-1/4 border-2 border-[#2c3e50] p-1 text-xs" />
+                            <input type="text" placeholder="ชื่อนักเรียน" value={singleName} onChange={(e)=>setSingleName(e.target.value)} className="flex-1 border-2 border-[#2c3e50] p-1 text-xs" />
+                            <button onClick={addSingleStudent} className="bg-[#2c3e50] text-white px-2 py-1 text-xs">+</button>
+                          </div>
+
+                          {/* ตารางรายชื่อ */}
+                          <div className="max-h-40 overflow-y-auto border-2 border-[#2c3e50] bg-white p-2 mb-4 custom-scrollbar">
+                            <table className="w-full text-[10px] font-header">
+                              <thead><tr className="border-b border-gray-300"><th>ID</th><th className="text-left">ชื่อ</th><th></th></tr></thead>
+                              <tbody>
+                                {allowedStudents.map(s => (
+                                  <tr key={s.id} className="border-b border-gray-100">
+                                    <td className="text-center py-1">{s.id}</td>
+                                    <td>{s.name}</td>
+                                    <td className="text-right"><button onClick={()=>deleteStudent(s.id)} className="text-red-500 font-bold px-1">ลบ</button></td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          {/* นำเข้าแบบกลุ่ม */}
+                          <div className="border-t-2 border-dashed border-[#2c3e50] pt-4">
+                            <p className="text-[10px] font-bold mb-1">นำเข้าจาก Excel (ID, ชื่อ):</p>
+                            <textarea value={bulkInput} onChange={(e)=>setBulkInput(e.target.value)} placeholder="001, ด.ช. รักเรียน&#10;002, ด.ญ. สมใจ" rows="3" className="w-full border-2 border-[#2c3e50] p-2 text-[10px] font-body mb-2"></textarea>
+                            <button onClick={handleBulkImport} className="w-full bg-[#2c3e50] text-[#f9f6f0] py-2 font-header font-bold text-xs uppercase tracking-widest">บันทึกรายชื่อแบบกลุ่ม</button>
+                          </div>
+                        </div>
+
                       </div>
                     )}
                   </div>
@@ -430,31 +404,33 @@
                 {/* --- SCENE 3: TICKET --- */}
                 <div className="scene bg-[#e0c097] px-4">
                    <div className="w-full max-w-sm bg-[#f9f6f0] border-2 border-[#2c3e50] p-6 text-center shadow-2xl relative">
-                      <h2 className="font-header text-2xl font-black border-b-2 border-dashed border-[#2c3e50] pb-4 mb-6">บัตรอนุญาตประจำโต๊ะ</h2>
+                      <div className="absolute top-0 left-0 w-full h-1.5 bg-[#c05a50]"></div>
+                      <h2 className="font-header text-2xl font-black border-b-2 border-dashed border-[#2c3e50] pb-4 mb-6 uppercase">Assigned Seat</h2>
                       <div className="space-y-4 text-left font-header text-sm">
-                        <p><span className="font-bold text-[#c05a50]">ชื่อ:</span> {studentInfo.name}</p>
-                        <p><span className="font-bold text-[#c05a50]">รหัส:</span> {studentInfo.studentId}</p>
-                        <div className="bg-[#2c3e50] text-white p-6 text-center rounded shadow-inner my-6">
-                           <p className="text-xs opacity-70 mb-1 tracking-widest">ASSIGNED SEAT</p>
-                           <p className="text-6xl font-black">{selectedSeat && getSeatDisplayId(...selectedSeat.split('-').map(Number))}</p>
+                        <p><span className="font-bold text-[#c05a50] uppercase text-xs">Name:</span><br/>{studentInfo.name}</p>
+                        <p><span className="font-bold text-[#c05a50] uppercase text-xs">ID:</span> {studentInfo.studentId}</p>
+                        <div className="bg-[#2c3e50] text-[#f9f6f0] p-6 text-center shadow-inner my-6 border-2 border-[#2c3e50]">
+                           <p className="text-[10px] opacity-70 mb-1 tracking-widest font-body uppercase">Verification Required</p>
+                           <p className="text-7xl font-black font-body">{selectedSeat && getSeatDisplayId(...selectedSeat.split('-').map(Number))}</p>
                         </div>
                       </div>
-                      <button onClick={()=>{navigateTo('registry'); setSelectedSeat(null); setStudentInfo({name:'',studentId:''});}} className="mech-btn w-full bg-[#f9f6f0] py-3 mt-4 font-bold">กลับหน้าแรก</button>
+                      <button onClick={()=>{navigateTo('registry'); setSelectedSeat(null); setStudentInfo({name:'',studentId:''});}} className="mech-btn w-full bg-[#f9f6f0] py-3 mt-4 font-header font-bold uppercase tracking-widest text-xs">Logout & Return</button>
                    </div>
                 </div>
 
               </div>
 
+              {/* ปุ่มจองลอยด้านล่าง */}
               {selectedSeat && currentScene === 'classroom' && !isAdminMode && (
                 <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[100] w-[90%] max-w-sm">
                   <div className="bg-[#f9f6f0] border-4 border-[#2c3e50] p-4 flex flex-col gap-3 shadow-2xl">
-                    <p className="font-header text-xs text-[#c05a50] font-bold border-b border-dashed border-gray-300 pb-2">คุณกำลังเลือก: {getSeatDisplayId(...selectedSeat.split('-').map(Number))}</p>
-                    <button onClick={confirmBooking} className="mech-btn w-full py-4 bg-[#c05a50] text-white font-black text-xl tracking-widest">
+                    <p className="font-header text-xs text-[#c05a50] font-bold border-b border-dashed border-gray-300 pb-2">โต๊ะที่ท่านเลือก: {getSeatDisplayId(...selectedSeat.split('-').map(Number))}</p>
+                    <button onClick={confirmBooking} className="mech-btn w-full py-4 bg-[#c05a50] text-white font-black text-xl tracking-widest uppercase">
                       {(() => {
                         const myExisting = Object.keys(bookingData).find(k => bookingData[k].studentId === studentInfo.studentId);
-                        if (!myExisting) return 'ประทับตราจองโต๊ะ';
-                        if (myExisting === selectedSeat) return 'ดูตั๋วที่นั่ง';
-                        return 'ยืนยันการย้ายโต๊ะ';
+                        if (!myExisting) return 'STAMP TO RESERVE';
+                        if (myExisting === selectedSeat) return 'VIEW TICKET';
+                        return 'STAMP TO MOVE';
                       })()}
                     </button>
                   </div>
